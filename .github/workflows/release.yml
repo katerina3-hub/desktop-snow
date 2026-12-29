@@ -1,0 +1,84 @@
+# Каждый push в main/master с изменением программы собирает Snow.exe и публикует его как новый выпуск.
+# Установленные у людей копии сами находят этот выпуск и обновляются.
+#
+# Не переименовывайте этот файл: номер версии — это счётчик его запусков (github.run_number).
+# При переименовании счёт начнётся с единицы, и программы решат, что новых версий нет.
+name: Release
+
+on:
+  push:
+    branches: [main, master]
+    paths: ['src/**', 'build.ps1', 'setup-toolchain.ps1', '.github/workflows/release.yml']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install compiler
+        shell: pwsh
+        run: ./setup-toolchain.ps1
+
+      - name: Build
+        shell: pwsh
+        env:
+          REPO: ${{ github.repository }}
+          NUMBER: ${{ github.run_number }}
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          ./build.ps1 -Build $env:NUMBER -Repo $env:REPO -Out "$PWD\dist\Snow.exe"
+          $hash = (Get-FileHash dist/Snow.exe -Algorithm SHA256).Hash.ToLower()
+          Set-Content dist/version.txt "$env:NUMBER $hash" -Encoding ascii
+          Get-Content dist/version.txt
+
+      # Сломанная сборка не должна дойти до пользователей
+      - name: Smoke test
+        shell: pwsh
+        run: |
+          Copy-Item dist/Snow.exe "$env:RUNNER_TEMP\Snow.exe"
+          $p = Start-Process "$env:RUNNER_TEMP\Snow.exe" -ArgumentList '--tray' -PassThru
+          Start-Sleep 8
+          if ($p.HasExited) { throw "Snow.exe exited with code $($p.ExitCode)" }
+          Stop-Process -Id $p.Id
+          "The program starts and keeps running."
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: Snow
+          path: dist
+
+  release:
+    needs: build
+    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: Snow
+          path: dist
+
+      # Сначала черновик со всеми файлами, потом публикация: программы никогда не увидят полупустой выпуск
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: v1.0.${{ github.run_number }}
+        run: |
+          gh release create "$TAG" dist/Snow.exe dist/version.txt --target "$GITHUB_SHA" --title "$TAG" --generate-notes --draft
+          gh release edit "$TAG" --draft=false --latest
