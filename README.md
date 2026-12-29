@@ -1,33 +1,33 @@
-# Снегопад для рабочего стола
+# Desktop Snow
 
-Снег, лепестки сакуры, летние цветы или осенние листья падают поверх окон Windows, копятся на их верхних границах и внизу экрана.
+Snow, sakura petals, summer flowers or autumn leaves fall over your Windows desktop and pile up on top of windows and along the bottom of the screen.
 
-**[Скачать Snow.exe](../../releases/latest/download/Snow.exe)** — один файл, установка не нужна. Windows 10 (2004 и новее) или 11, 64-бит.
+**[Download Snow.exe](../../releases/latest/download/Snow.exe)** — a single file, no installation needed. Windows 10 (version 2004 or later) or 11, 64-bit. The app's interface is in Russian.
 
-## Возможности
+## Features
 
-- Четыре темы: зима, весна, лето, осень.
-- Ползунки количества, скорости и прозрачности.
-- Кучи сметаются курсором, а если потрясти окно, с него всё осыпается.
-- Над полноэкранными играми ничего не рисуется.
-- Можно скрыть эффект со скриншотов и записи экрана.
-- Запуск вместе с Windows и экономный режим.
+- Four themes: winter, spring, summer and autumn.
+- Sliders for amount, speed and transparency.
+- Sweep the piles away with the cursor, or shake a window to throw everything off it.
+- Nothing is drawn over full-screen games.
+- The effect can be hidden from screenshots and screen recordings.
+- Launch at Windows startup and a power-saving mode.
 
-Окно настроек открывается при запуске и по значку у часов.
+The settings window opens when you start the app or click its icon near the clock.
 
-## Первый запуск
+## First launch
 
-Программа не подписана платным сертификатом, поэтому Windows может показать предупреждение SmartScreen: нажмите «Подробнее» → «Выполнить в любом случае». Держите `Snow.exe` в папке, куда разрешена запись (например, в «Документах»), иначе он не сможет обновляться.
+The app is not signed with a paid certificate, so Windows may show a SmartScreen warning: click **More info** → **Run anyway**. Keep `Snow.exe` in a folder you can write to (for example, Documents), otherwise it cannot update itself.
 
-## Обновления
+## Updates
 
-Программа сама проверяет [выпуски](../../releases) этого репозитория через GitHub: вскоре после запуска и затем каждые 4 часа. Новая версия скачивается, сверяется по SHA-256 и заменяет старую; если она не запускается, возвращается прежняя. Настройки сохраняются. Отключить это можно переключателем «Обновлять автоматически».
+The app checks this repository's [releases](../../releases) on GitHub shortly after it starts and then every 4 hours. A new version is downloaded, verified with SHA-256 and replaces the old one; if it fails to start, the previous version is restored. Your settings are kept. To turn this off, use the «Обновлять автоматически» (Update automatically) switch.
 
-## Сборка из исходников
+## Building from source
 
 ```powershell
-.\setup-toolchain.ps1   # один раз: портативный компилятор, около 66 МБ
-.\build.ps1             # создаёт Snow.exe
+.\setup-toolchain.ps1   # once: portable compiler, about 66 MB download
+.\build.ps1             # creates Snow.exe
 ```
 
-Локальная сборка сама не обновляется. Выпуски собирает [GitHub Actions](.github/workflows/release.yml) при каждом изменении программы в ветке `main`.
+Local builds do not update themselves. Releases are built by [GitHub Actions](.github/workflows/release.yml) whenever the app changes in the `main` branch.
