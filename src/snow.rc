@@ -1,0 +1,27 @@
+#include "version.gen.h"
+#define STR2(x) #x
+#define STR(x) STR2(x)
+
+1 ICON "snow.ico"
+1 24 "snow.manifest"
+
+1 VERSIONINFO
+FILEVERSION 1,0,SNOW_BUILD,0
+PRODUCTVERSION 1,0,SNOW_BUILD,0
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "040904B0"
+    BEGIN
+      VALUE "FileDescription", "Desktop Snow"
+      VALUE "ProductName", "Desktop Snow"
+      VALUE "OriginalFilename", "Snow.exe"
+      VALUE "FileVersion", "1.0." STR(SNOW_BUILD)
+      VALUE "ProductVersion", "1.0." STR(SNOW_BUILD)
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x409, 1200
+  END
+END

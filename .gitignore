@@ -1,0 +1,6 @@
+/toolchain/
+/dist/
+*.exe
+*.ini
+*.o
+version.gen.h
