@@ -7,8 +7,10 @@ Snow, sakura petals, summer flowers or autumn leaves fall over your Windows desk
 ## Features
 
 - Four themes: winter, spring, summer and autumn.
+- Rain: on its own or on top of any theme. Drops splash on window tops, trickle down the windows and never pile up.
 - Sliders for amount, speed and transparency.
 - Sweep the piles away with the cursor, or shake a window to throw everything off it.
+- Piling up on the taskbar (or along the bottom of the screen) can be turned off.
 - Nothing is drawn over full-screen games.
 - The effect can be hidden from screenshots and screen recordings.
 - Launch at Windows startup and a power-saving mode.

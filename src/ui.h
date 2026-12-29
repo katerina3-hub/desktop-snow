@@ -1,30 +1,31 @@
 // Окно настроек: полностью своя отрисовка через GDI+ (библиотека загружается только пока окно открыто).
-// Все координаты — в логических единицах, на экран переводятся умножением на g_scale.
+// Все координаты — в логических единицах, на экран переводятся умножением на g_ui1.
 using namespace Gdiplus;
 
-enum El { E_S0, E_S1, E_S2, E_T0, E_T3 = E_T0 + 3, E_AUTO, E_ECO, E_CAP, E_UPD, E_PAUSE, E_DROP, E_EXIT, E_MIN, E_CLOSE, E_N };
-static const int UI_W = 420, UI_H = 718;
+enum El { E_S0, E_S1, E_S2, E_T0, E_T3 = E_T0 + 3, E_RAIN, E_PILE, E_AUTO, E_ECO, E_CAP, E_UPD, E_PAUSE, E_DROP, E_EXIT, E_MIN, E_CLOSE, E_N };
+static const int UI_W = 420, UI_H = 780, TOG = 5;
+static float g_ui1 = 1;              // масштаб окна настроек: как у системы, но чтобы окно помещалось на экран
 static const RectF EL[E_N] = {
-    { 20, 238, 380, 74 }, { 20, 318, 380, 74 }, { 20, 398, 380, 74 },
-    { 20, 156, 89, 74 }, { 117, 156, 89, 74 }, { 214, 156, 89, 74 }, { 311, 156, 89, 74 },
-    { 20, 480, 380, 42 }, { 20, 522, 380, 42 }, { 20, 564, 380, 42 }, { 20, 606, 380, 42 },
-    { 20, 660, 120, 40 }, { 150, 660, 120, 40 }, { 280, 660, 120, 40 },
+    { 20, 258, 380, 74 }, { 20, 338, 380, 74 }, { 20, 418, 380, 74 },
+    { 20, 156, 68, 74 }, { 94, 156, 68, 74 }, { 168, 156, 68, 74 }, { 242, 156, 68, 74 }, { 332, 156, 68, 74 },
+    { 20, 500, 380, 42 }, { 20, 542, 380, 42 }, { 20, 584, 380, 42 }, { 20, 626, 380, 42 }, { 20, 668, 380, 42 },
+    { 20, 724, 120, 40 }, { 150, 724, 120, 40 }, { 280, 724, 120, 40 },
     { 350, 12, 26, 26 }, { 382, 12, 26, 26 },
 };
 static const float TRACK_L = 40, TRACK_R = 380;
 
 static int   g_hot = -1, g_down = -1, g_focus = E_S0;
 static bool  g_kbd, g_autoOn;
-static float g_hov[E_N], g_tog[4];           // плавность подсветки и переключателей
+static float g_hov[E_N], g_tog[TOG];           // плавность подсветки и переключателей
 static ULONG_PTR g_gdip;
 
-static bool isOn(int e) { if (e == E_UPD) return HAS_REPO && g_autoupd;
+static bool isOn(int e) { if (e == E_PILE) return g_pile; if (e == E_UPD) return HAS_REPO && g_autoupd;
     return e == E_AUTO ? g_autoOn : (e == E_ECO ? g_eco : g_nocap) != 0; }
 static void repaint() { if (g_ui) InvalidateRect(g_ui, nullptr, FALSE); }
 static void wake() { if (g_ui) SetTimer(g_ui, 1, 15, nullptr); repaint(); }
 
 static int hit(LPARAM l) {
-    float x = (short)LOWORD(l) / g_scale, y = (short)HIWORD(l) / g_scale;
+    float x = (short)LOWORD(l) / g_ui1, y = (short)HIWORD(l) / g_ui1;
     for (int i = 0; i < E_N; i++) {
         RectF r = EL[i];
         if (i <= E_S2) { r.Y += 34; r.Height -= 34; }   // у ползунка активна только полоса, за остальное окно можно тащить
@@ -34,11 +35,16 @@ static int hit(LPARAM l) {
 }
 
 static void setSlider(int i, int v) { InterlockedExchange(SLIDERS[i].value, imax(0, imin(100, v))); repaint(); }
-static void slideTo(int i, LPARAM l) { setSlider(i, (int)floorf(((short)LOWORD(l) / g_scale - TRACK_L) / (TRACK_R - TRACK_L) * 100 + 0.5f)); }
+static void slideTo(int i, LPARAM l) { setSlider(i, (int)floorf(((short)LOWORD(l) / g_ui1 - TRACK_L) / (TRACK_R - TRACK_L) * 100 + 0.5f)); }
 
 static void activate(int e) {
-    if (e >= E_T0 && e <= E_T3) { InterlockedExchange(&g_theme, e - E_T0); save(); }
+    if (e >= E_T0 && e <= E_T3) {                                    // сезон всегда один; повторное нажатие оставляет только дождь
+        bool same = g_season && g_theme == e - E_T0;
+        InterlockedExchange(&g_theme, e - E_T0); InterlockedExchange(&g_season, !(same && g_rain)); save();
+    }
     switch (e) {
+    case E_RAIN: InterlockedXor(&g_rain, 1); if (!g_rain) InterlockedExchange(&g_season, 1); save(); break;
+    case E_PILE: InterlockedXor(&g_pile, 1); save(); break;
     case E_AUTO: setAutostart(!g_autoOn); g_autoOn = autostartOn(); save(); break;   // показываем то, что получилось на деле
     case E_ECO: InterlockedXor(&g_eco, 1); save(); break;
     case E_CAP: InterlockedXor(&g_nocap, 1); save(); break;
@@ -110,7 +116,13 @@ static void crown(Graphics& g, float x, float base, float h, Color dark, Color l
 static void glyph(Graphics& g, int th, float x, float y, float r, Color c) {
     if (th == TH_WINTER) { flake(g, x, y, r, c, r * 0.2f); return; }
     SolidBrush b(c); GraphicsState st = g.Save(); g.TranslateTransform(x, y);
-    if (th == TH_AUTUMN) {
+    if (th == TH_N) {                                                // капля
+        GraphicsPath p; p.AddBezier(0.0f, -r, r * 0.15f, -r * 0.5f, r * 0.72f, -r * 0.1f, r * 0.72f, r * 0.35f);
+        p.AddBezier(r * 0.72f, r * 0.35f, r * 0.72f, r * 1.22f, -r * 0.72f, r * 1.22f, -r * 0.72f, r * 0.35f);
+        p.AddBezier(-r * 0.72f, r * 0.35f, -r * 0.72f, -r * 0.1f, -r * 0.15f, -r * 0.5f, 0.0f, -r); p.CloseFigure();
+        g.FillPath(&b, &p);
+        Pen s(Color(120, 255, 255, 255), r * 0.16f); s.SetStartCap(LineCapRound); s.SetEndCap(LineCapRound); g.DrawArc(&s, -r * 0.42f, -r * 0.05f, r * 0.84f, r * 0.84f, 100, 70);
+    } else if (th == TH_AUTUMN) {
         g.RotateTransform(-45);
         GraphicsPath p; p.AddBezier(-r * 0.8f, 0.0f, -r * 0.3f, -r * 0.95f, r * 0.6f, -r * 0.6f, r * 1.1f, 0.0f); p.AddBezier(r * 1.1f, 0.0f, r * 0.6f, r * 0.6f, -r * 0.3f, r * 0.95f, -r * 0.8f, 0.0f);
         g.FillPath(&b, &p);
@@ -129,22 +141,22 @@ static void glyph(Graphics& g, int th, float x, float y, float r, Color c) {
 
 struct Look {
     Color skyA, skyB, panelA, panelB, farA, farB, nearA, orb, glow, treeA, treeB, accA, accB, ink;
-    const wchar_t *name, *title, *sub, *amount;
+    const wchar_t *name, *title, *sub, *amount, *wet;
 };
 static const Look& look(int i) {
     static const Look L[TH_N] = {
         { Color(255, 9, 14, 44), Color(255, 74, 92, 172), Color(255, 27, 40, 92), Color(255, 11, 17, 46), Color(255, 96, 116, 196), Color(255, 40, 56, 120), Color(255, 232, 240, 255),
           Color(255, 243, 247, 255), Color(120, 200, 215, 255), Color(255, 20, 32, 78), Color(255, 226, 236, 255), Color(255, 78, 190, 255), Color(255, 186, 160, 255), Color(255, 74, 128, 226),
-          L"Зима", L"Снегопад", L"За окном идёт снег", L"Количество снега" },
+          L"Зима", L"Снегопад", L"За окном идёт снег", L"Количество снега", L"За окном снег с дождём" },
         { Color(255, 62, 28, 84), Color(255, 244, 158, 184), Color(255, 96, 42, 92), Color(255, 40, 18, 52), Color(255, 206, 122, 172), Color(255, 120, 58, 116), Color(255, 255, 222, 232),
           Color(255, 255, 244, 236), Color(130, 255, 220, 210), Color(255, 232, 120, 164), Color(255, 255, 192, 214), Color(255, 255, 130, 176), Color(255, 206, 156, 255), Color(255, 226, 84, 140),
-          L"Весна", L"Цветение сакуры", L"Кружатся розовые лепестки", L"Количество лепестков" },
+          L"Весна", L"Цветение сакуры", L"Кружатся розовые лепестки", L"Количество лепестков", L"Лепестки кружатся под дождём" },
         { Color(255, 16, 84, 142), Color(255, 255, 222, 150), Color(255, 26, 88, 78), Color(255, 10, 40, 48), Color(255, 120, 190, 130), Color(255, 44, 116, 88), Color(255, 172, 220, 96),
           Color(255, 255, 226, 110), Color(150, 255, 226, 130), Color(255, 46, 124, 62), Color(255, 118, 190, 84), Color(255, 255, 204, 64), Color(255, 108, 214, 128), Color(255, 240, 160, 20),
-          L"Лето", L"Летний луг", L"Летят ромашки, лютики и васильки", L"Количество цветов" },
+          L"Лето", L"Летний луг", L"Летят ромашки, лютики и васильки", L"Количество цветов", L"Цветы летят под дождём" },
         { Color(255, 64, 26, 46), Color(255, 250, 156, 78), Color(255, 98, 46, 34), Color(255, 42, 20, 24), Color(255, 206, 108, 66), Color(255, 118, 54, 42), Color(255, 238, 170, 78),
           Color(255, 255, 214, 140), Color(140, 255, 180, 90), Color(255, 196, 62, 36), Color(255, 246, 156, 46), Color(255, 255, 186, 66), Color(255, 240, 92, 62), Color(255, 224, 96, 30),
-          L"Осень", L"Листопад", L"Падают осенние листья", L"Количество листьев" },
+          L"Осень", L"Листопад", L"Падают осенние листья", L"Количество листьев", L"Листья падают под дождём" },
     };
     return L[i];
 }
@@ -182,6 +194,15 @@ static void drawScene(Graphics& g, int th) {
     static const float NEAR_[][3] = { { 96, 137, 46 }, { 124, 134, 34 }, { 318, 135, 40 }, { 348, 131, 54 }, { 378, 132, 36 } };
     for (auto& t : NEAR_) if (winter) pine(g, t[0], t[1], t[2], k.treeA, k.treeB); else crown(g, t[0], t[1], t[2], k.treeA, k.treeB);
 }
+// Дождь поверх пейзажа.
+static void drawShower(Graphics& g) {
+    { LinearGradientBrush b(PointF(0, -1), PointF(0, 151), Color(150, 30, 40, 66), Color(40, 60, 76, 110)); g.FillRectangle(&b, 0, 0, UI_W, 150); }
+    uint32_t q = 5;
+    for (int i = 0; i < 70; i++) {
+        q = q * 1664525u + 1013904223u; float x = (q >> 8) % (UI_W + 20); q = q * 1664525u + 1013904223u; float y = (q >> 8) % 128, l = 8 + (q >> 28) * 0.7f;
+        Pen p(Color((BYTE)(50 + (q >> 20 & 63)), 200, 224, 255), 1.1f); g.DrawLine(&p, x, y, x - l * 0.22f, y + l);
+    }
+}
 static void drawIcon(Graphics& g, int i, float x, float y, int th, Color c) {
     if (i == 0) { glyph(g, th, x, y, 8, c); return; }
     Pen p(c, 1.6f); p.SetStartCap(LineCapRound); p.SetEndCap(LineCapRound);
@@ -199,27 +220,33 @@ static void paintUi(Graphics& g) {
     const Color white(255, 250, 250, 255), soft(190, 235, 235, 250), ice = th == TH_WINTER ? Color(255, 142, 214, 255) : k.accA;
     const wchar_t* SB = L"Segoe UI Semibold"; const wchar_t* RG = L"Segoe UI";
     g.SetSmoothingMode(SmoothingModeAntiAlias); g.SetPixelOffsetMode(PixelOffsetModeHalf); g.SetTextRenderingHint(TextRenderingHintAntiAlias);
-    g.ScaleTransform(g_scale, g_scale);
-    drawScene(g, th);
-    text(g, k.title, SB, 26, 18, 16, 260, white);
-    text(g, g_paused ? L"На паузе" : k.sub, RG, 13, 20, 50, 262, Color(225, 240, 240, 255));
+    g.ScaleTransform(g_ui1, g_ui1);
+    const bool rain = g_rain, season = g_season; const int gl = season ? th : TH_N;
+    drawScene(g, th); if (rain) drawShower(g);
+    text(g, !season ? L"Дождь" : k.title, SB, 26, 18, 16, 260, white);
+    text(g, g_paused ? L"На паузе" : !season ? L"Капли стекают по окнам" : rain ? k.wet : k.sub, RG, 13, 20, 50, 262, Color(225, 240, 240, 255));
 
-    for (int i = 0; i < TH_N; i++) {
-        const RectF& r = EL[E_T0 + i]; float h = g_hov[E_T0 + i]; bool on = i == th; const Look& q = look(i);
+    for (int i = 0; i <= TH_N; i++) {                                 // последняя плитка — дождь
+        const RectF& r = EL[E_T0 + i]; float h = g_hov[E_T0 + i]; bool on = i == TH_N ? rain : season && i == th; const Look& q = look(i % TH_N);
         if (on) {
             GraphicsPath p; rounded(p, r, 14);
             LinearGradientBrush b(PointF(r.X, r.Y - 1), PointF(r.X, r.Y + r.Height + 1), Color(210, q.accA.GetR(), q.accA.GetG(), q.accA.GetB()), Color(150, q.ink.GetR(), q.ink.GetG(), q.ink.GetB()));
             g.FillPath(&b, &p); Pen pn(Color(200, 255, 255, 255), 1.4f); g.DrawPath(&pn, &p);
         } else card(g, r, 14, Color((BYTE)(60 + 30 * h), 20, 16, 40), Color((BYTE)(40 + 60 * h), 255, 255, 255));
         glyph(g, i, r.X + r.Width / 2, r.Y + 28, 13 + h, on ? white : i == TH_SUMMER ? white : q.accA);
-        text(g, q.name, on ? SB : RG, 13, r.X, r.Y + 47, r.Width, white, StringAlignmentCenter);
+        if (i == TH_N) { Pen p(white, 2); p.SetStartCap(LineCapRound); p.SetEndCap(LineCapRound); float x = r.X - 11, y = r.Y + 37; g.DrawLine(&p, x - 4.5f, y, x + 4.5f, y); g.DrawLine(&p, x, y - 4.5f, x, y + 4.5f); }
+        text(g, i == TH_N ? L"Дождь" : q.name, on ? SB : RG, 13, r.X, r.Y + 47, r.Width, white, StringAlignmentCenter);
     }
 
+    text(g, !rain ? L"Дождь можно добавить к любому сезону" : season ? L"Нажмите сезон ещё раз, чтобы оставить только дождь" : L"Выберите сезон, чтобы добавить его к дождю",
+        RG, 12, 20, 235, 380, soft, StringAlignmentCenter);
+
+    wchar_t both[64]; wsprintfW(both, L"%s и дождя", k.amount);
     for (int i = 0; i < 3; i++) {
         const RectF& r = EL[i]; int v = (int)*SLIDERS[i].value; float h = g_hov[i];
         card(g, r, 14, Color((BYTE)(20 + 12 * h), 255, 255, 255), Color((BYTE)(26 + 30 * h), 190, 210, 255));
-        drawIcon(g, i, r.X + 24, r.Y + 21, th, ice);
-        text(g, i == 0 ? k.amount : SLIDERS[i].title, RG, 14, r.X + 42, r.Y + 11, 250, white);
+        drawIcon(g, i, r.X + 24, r.Y + 21, gl, ice);
+        text(g, i == 0 ? !season ? L"Сила дождя" : rain ? both : k.amount : SLIDERS[i].title, RG, 14, r.X + 42, r.Y + 11, 250, white);
         wchar_t b[8]; wsprintfW(b, L"%d%%", v);
         text(g, b, SB, 15, r.X + 280, r.Y + 10, 84, ice, StringAlignmentFar);
         float y = r.Y + 53, x = TRACK_L + (TRACK_R - TRACK_L) * v / 100;
@@ -230,17 +257,17 @@ static void paintUi(Graphics& g) {
         }
         glow(g, x, y, 17 + 5 * h, Color((BYTE)(110 + 70 * h), k.accA.GetR(), k.accA.GetG(), k.accA.GetB()));
         SolidBrush w(white); g.FillEllipse(&w, x - 10, y - 10, 20.0f, 20.0f);
-        glyph(g, th, x, y, 6.6f, k.ink);
+        glyph(g, gl, x, y, 6.6f, k.ink);
     }
 
-    card(g, RectF(20, 480, 380, 168), 14, Color(20, 255, 255, 255), Color(26, 190, 210, 255));
-    { Pen p(Color(26, 190, 210, 255), 1); for (int y = 522; y <= 606; y += 42) g.DrawLine(&p, 36, y, 384, y); }
+    card(g, RectF(20, 500, 380, 42 * TOG), 14, Color(20, 255, 255, 255), Color(26, 190, 210, 255));
+    { Pen p(Color(26, 190, 210, 255), 1); for (int y = 542; y <= 668; y += 42) g.DrawLine(&p, 36, y, 384, y); }
     static wchar_t ver[64];
     if (!ver[0]) wsprintfW(ver, HAS_REPO ? L"сейчас версия 1.0.%d" : L"локальная сборка 1.0.%d не обновляется", SNOW_BUILD);
-    static const wchar_t* T[4][2] = { { L"Запускать вместе с Windows", L"с правами администратора" }, { L"Экономный режим", L"30 кадров в секунду, меньше нагрузка" },
+    static const wchar_t* T[TOG][2] = { { L"Скапливать на панели задач", L"или внизу экрана, если панель скрыта" }, { L"Запускать вместе с Windows", L"с правами администратора" }, { L"Экономный режим", L"30 кадров в секунду, меньше нагрузка" },
         { L"Не показывать на скриншотах", L"а также на записи и демонстрации экрана" }, { L"Обновлять автоматически", ver } };
-    for (int i = 0; i < 4; i++) {
-        const RectF& r = EL[E_AUTO + i]; float t = g_tog[i], h = g_hov[E_AUTO + i];
+    for (int i = 0; i < TOG; i++) {
+        const RectF& r = EL[E_PILE + i]; float t = g_tog[i], h = g_hov[E_PILE + i];
         text(g, T[i][0], RG, 14, r.X + 14, r.Y + 3, 290, white); text(g, T[i][1], RG, 12, r.X + 14, r.Y + 21, 290, soft);
         RectF s(r.X + 320, r.Y + 9, 44, 24);
         GraphicsPath p; rounded(p, s, 12);
@@ -286,7 +313,7 @@ static LRESULT CALLBACK uiProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         bool busy = false;
         auto ease = [&](float& v, float to) { v += (to - v) * 0.28f; if (fabsf(to - v) < 0.01f) v = to; else busy = true; };
         for (int i = 0; i < E_N; i++) ease(g_hov[i], i == g_hot || i == g_down);
-        for (int i = 0; i < 4; i++) ease(g_tog[i], isOn(E_AUTO + i));
+        for (int i = 0; i < TOG; i++) ease(g_tog[i], isOn(E_PILE + i));
         if (!busy) KillTimer(h, 1);
         repaint(); return 0; }
     case WM_NCHITTEST: {
@@ -332,11 +359,13 @@ static LRESULT CALLBACK uiProc(HWND h, UINT m, WPARAM w, LPARAM l) {
 static void showUi() {
     if (g_ui) { if (IsIconic(g_ui)) ShowWindow(g_ui, SW_RESTORE); SetForegroundWindow(g_ui); return; }
     GdiplusStartupInput in; if (GdiplusStartup(&g_gdip, &in, nullptr) != Ok) return;
-    int W = (int)(UI_W * g_scale), H = (int)(UI_H * g_scale);
+    RECT wa; SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0);
+    g_ui1 = fminf(g_scale, (wa.bottom - wa.top - 8) / (float)UI_H);
+    int W = (int)(UI_W * g_ui1), H = (int)(UI_H * g_ui1);
     g_autoOn = autostartOn(); g_kbd = false; g_focus = E_S0;
-    memset(g_hov, 0, sizeof g_hov); for (int i = 0; i < 4; i++) g_tog[i] = isOn(E_AUTO + i);
+    memset(g_hov, 0, sizeof g_hov); for (int i = 0; i < TOG; i++) g_tog[i] = isOn(E_PILE + i);
     g_ui = CreateWindowExW(WS_EX_APPWINDOW, UI_CLASS, L"Снегопад", WS_POPUP | WS_SYSMENU | WS_MINIMIZEBOX,
-        (GetSystemMetrics(SM_CXSCREEN) - W) / 2, (GetSystemMetrics(SM_CYSCREEN) - H) / 2, W, H, nullptr, nullptr, g_inst, nullptr);
+        (wa.left + wa.right - W) / 2, (wa.top + wa.bottom - H) / 2, W, H, nullptr, nullptr, g_inst, nullptr);
     DWORD round = 2; DwmSetWindowAttribute(g_ui, 33 /* DWMWA_WINDOW_CORNER_PREFERENCE */, &round, sizeof round);
     MARGINS mg = { 0, 0, 0, 1 }; DwmExtendFrameIntoClientArea(g_ui, &mg);      // системная тень
     ShowWindow(g_ui, SW_SHOW); SetForegroundWindow(g_ui);

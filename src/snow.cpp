@@ -30,6 +30,7 @@ static const float WINDOW_MAX    = 15;    // толщина снега на ок
 static const float BRUSH         = 20;    // радиус «метлы» курсора, px
 static const int   MAX_FLAKES    = 2000;  // снежинок на монитор 1920x1080 во вьюгу
 static const int   MAX_DEBRIS    = 1200;  // разлетающиеся частицы
+static const int   MAX_DROPS     = 1000;  // капель дождя на монитор 1920x1080 в ливень
 static const int   MAX_ENT       = 96;
 static const int   MAX_MON       = 8;
 
@@ -39,6 +40,8 @@ static volatile LONG g_speed = 40;        // 0..100, скорость паден
 static volatile LONG g_transp = 0;        // прозрачность падающего снега, 0..100 % (на лежащий не влияет)
 static volatile LONG g_theme = 0, g_nocap = 0;         // время года; скрывать от захвата экрана
 static volatile LONG g_autoupd = 1;       // обновляться автоматически
+static volatile LONG g_rain = 0, g_season = 1;         // идёт дождь; падает то, что положено времени года (хотя бы одно включено)
+static volatile LONG g_pile = 1;          // копить снег на панели задач / внизу экрана
 static volatile LONG g_paused = 0, g_eco = 0, g_quit = 0, g_dropAll = 0;
 static HANDLE   g_wake;
 static HINSTANCE g_inst;
@@ -70,7 +73,7 @@ static inline uint32_t mul(uint32_t c, uint32_t f) { // f: 0..256
 // ---------- кадр ----------
 static HDC g_dc; static HBITMAP g_bmp; static uint32_t* g_px; static int g_bw, g_bh;
 struct Dirty { int16_t x0, y0, x1, y1; };
-static const int MAX_DIRTY = MAX_FLAKES * 5 + MAX_DEBRIS + MAX_ENT + 6000;
+static const int MAX_DIRTY = (MAX_FLAKES + MAX_DROPS) * 5 + MAX_DEBRIS + MAX_ENT + 7000;
 static Dirty* g_dirty; static int g_nDirty;
 
 static void drawSprite(int kind, float fx, float fy, int frame, uint32_t fade, int W, int H) {
@@ -99,11 +102,13 @@ static inline int frameOf(float angle) { int f = (int)floorf(angle * g_frames / 
 
 // ---------- мониторы, снежинки, частицы ----------
 struct Flake  { float x, y, vy, phase, sway; uint8_t kind, on; };
+struct Drop   { float x, y, k; uint8_t on; };
 struct Debris { float x, y, vx, vy, life; uint8_t kind, spin; };
 struct Mon {
     HWND wnd; int l, t, r, b;
     float floorY; float* H; int n;     // сугроб внизу
     Flake* f; int nf;
+    Drop* d; int nd;
     int full; bool off;                // сколько проверок подряд видим полноэкранную игру; снег скрыт
 };
 static Mon g_mon[MAX_MON]; static int g_nMon;
@@ -122,6 +127,7 @@ struct Ent {
     bool platform, task, hidden, full;
     float* H; int n;                    // сугроб (выделяется при первой упавшей снежинке)
     int dir[2], ext[2]; float rev[2][3];// распознавание тряски
+    int wet;                            // сколько струек дождя на окне
 };
 static Ent g_ent[MAX_ENT], g_tmp[MAX_ENT]; static int g_nEnt, g_nTmp;
 static uint8_t g_vis[16384 / 2];
@@ -198,6 +204,7 @@ static void burst(int idx, float power) {
     free(e.H); e.H = nullptr;
 }
 
+static void shedWater(const Ent& e);
 static void setRect(Ent& e, const RECT& w) { e.l = w.left + e.ox; e.t = w.top + e.oy; e.r = w.right + e.ox2; e.b = w.bottom + e.oy2; }
 
 static BOOL CALLBACK enumProc(HWND h, LPARAM) {
@@ -321,7 +328,7 @@ static void updateRects() {
         e.l = n.l; e.t = n.t; e.r = n.r; e.b = n.b;
         if (e.platform && sameSize) {
             bool s = trackShake(e, 0, e.l), s2 = trackShake(e, 1, e.t);
-            if ((s || s2) && e.H) burst(i, 1);
+            if (s || s2) { shedWater(e); burst(i, 1); }
         }
     }
     for (int k = 0; k < g_nMon; k++) {
@@ -386,7 +393,11 @@ static void brushAll(float dt) {
     prev = c;
 }
 
+#include "rain.h"
 // ---------- физика ----------
+// Куча постепенно исчезает: её смывает дождь или она отключена.
+static void melt(float* H, int n, float d) { for (int i = 0; i < n; i++) H[i] = fmaxf(0, H[i] - d); }
+
 static void spawn(Mon& m, Flake& f, bool anywhereAbove) {
     f.kind = g_th->pick[rnd() & 15];
     if (g_th == &THEMES[TH_WINTER] && f.kind == 5 && (rnd() & 1)) f.kind = 6;
@@ -413,7 +424,7 @@ static void simulate(float dt) {
     for (int k = 0; k < g_nMon; k++) {
         Mon& m = g_mon[k];
         if (m.off) continue;
-        int want = imin(m.nf, (int)(m.nf * g_th->count * (0.035f + 0.965f * t15)));
+        int want = g_season ? imin(m.nf, (int)(m.nf * g_th->count * (0.035f + 0.965f * t15))) : 0;
         float W = (float)(m.r - m.l);
         for (int i = 0; i < m.nf; i++) {
             Flake& f = m.f[i];
@@ -438,14 +449,19 @@ static void simulate(float dt) {
             }
             int c = (int)(f.x - m.l) / CW;
             if (!landed && f.y >= m.floorY - (f.x >= m.l && c < m.n ? m.H[c] : 0)) {
-                if (f.x >= m.l) deposit(m.H, m.n, c, true, area);
+                if (f.x >= m.l && g_pile) deposit(m.H, m.n, c, true, area);
                 landed = true;
             }
             if (landed) { if (i < want) spawn(m, f, false); else f.on = 0; }
         }
         relax(m.H, m.n, true);
+        if (!g_pile) melt(m.H, m.n, 30 * g_scale * dt); else if (!g_season) melt(m.H, m.n, 5 * g_scale * dt);
     }
-    for (int i = 0; i < g_nEnt; i++) if (g_ent[i].H) relax(g_ent[i].H, g_ent[i].n, false);
+    for (int i = 0; i < g_nEnt; i++) if (g_ent[i].H) {
+        relax(g_ent[i].H, g_ent[i].n, false);
+        if (!g_season) melt(g_ent[i].H, g_ent[i].n, 5 * g_scale * dt);
+    }
+    simulateRain(dt, wind, plat, np);
 
     float drag = expf(-1.6f * dt);
     for (int i = 0; i < g_nDeb;) {
@@ -521,6 +537,7 @@ static bool render() {
             const Debris& d = g_deb[i];
             if (d.y < m.floorY) drawSprite(d.kind, d.x - m.l, d.y - m.t, frameOf(d.spin * 0.1f + d.life * (d.spin & 1 ? 9 : -7)), (uint32_t)(clampf(d.life * 2, 0, 1) * 256), W, H);
         }
+        drawRain(m, vis / 256.0f, W, H);
         POINT dst = { m.l, m.t }, src = { 0, 0 }; SIZE sz = { W, H };
         BLENDFUNCTION bf = { AC_SRC_OVER, 0, 255, AC_SRC_ALPHA };
         if (!UpdateLayeredWindow(m.wnd, nullptr, &dst, &sz, g_dc, &src, 0, &bf, ULW_ALPHA)) ok = false;
@@ -542,7 +559,7 @@ static LRESULT CALLBACK overlayProc(HWND h, UINT m, WPARAM w, LPARAM l) {
 }
 
 static void freeMonitors() {
-    for (int i = 0; i < g_nMon; i++) { DestroyWindow(g_mon[i].wnd); free(g_mon[i].H); free(g_mon[i].f); }
+    for (int i = 0; i < g_nMon; i++) { DestroyWindow(g_mon[i].wnd); free(g_mon[i].H); free(g_mon[i].f); free(g_mon[i].d); }
     g_nMon = 0;
     if (g_dc) { DeleteDC(g_dc); g_dc = nullptr; }
     if (g_bmp) { DeleteObject(g_bmp); g_bmp = nullptr; }
@@ -565,6 +582,7 @@ static bool buildMonitors() {
         m.floorY = (float)m.b; m.n = (W + CW - 1) / CW; m.H = (float*)calloc(m.n, sizeof(float));
         m.nf = (int)(MAX_FLAKES * clampf(W * (float)H / (1920.0f * 1080 * g_scale * g_scale), 0.3f, 4));
         m.f = (Flake*)calloc(m.nf, sizeof(Flake));
+        m.nd = m.nf * MAX_DROPS / MAX_FLAKES; m.d = (Drop*)calloc(m.nd, sizeof(Drop));
         m.wnd = CreateWindowExW(WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
             OVERLAY_CLASS, L"", WS_POPUP, m.l, m.t, W, H, nullptr, nullptr, g_inst, nullptr);
         SetPropW(m.wnd, L"NonRudeHWND", (HANDLE)1);                // не считать нас полноэкранным приложением
@@ -633,7 +651,7 @@ static DWORD WINAPI worker(void*) {
         if (!g_nShown) { Sleep(150); lastScan = -1; continue; }    // игра на всех экранах: только ждём её закрытия
         updateRects();
         if (InterlockedExchange(&g_dropAll, 0)) {
-            for (int i = 0; i < g_nEnt; i++) burst(i, 0.8f);
+            for (int i = 0; i < g_nEnt; i++) { shedWater(g_ent[i]); burst(i, 0.8f); }
             for (int k = 0; k < g_nMon; k++) for (int i = 0; i < g_mon[k].n; i++) {
                 Mon& m = g_mon[k];
                 if (frnd() * 60 < m.H[i]) addDebris((float)m.l + i * CW, m.floorY - m.H[i], srnd() * 220, -120 - frnd() * 300);
@@ -665,6 +683,9 @@ static void save() {
     WritePrivateProfileStringW(L"snow", L"eco", g_eco ? L"1" : L"0", g_ini);
     WritePrivateProfileStringW(L"snow", L"hide_from_screenshots", g_nocap ? L"1" : L"0", g_ini);
     WritePrivateProfileStringW(L"snow", L"auto_update", g_autoupd ? L"1" : L"0", g_ini);
+    WritePrivateProfileStringW(L"snow", L"rain", g_rain ? L"1" : L"0", g_ini);
+    WritePrivateProfileStringW(L"snow", L"season", g_season ? L"1" : L"0", g_ini);
+    WritePrivateProfileStringW(L"snow", L"pile_on_taskbar", g_pile ? L"1" : L"0", g_ini);
     wsprintfW(b, L"%d", (int)g_theme); WritePrivateProfileStringW(L"snow", L"theme", b, g_ini);
 }
 
@@ -815,6 +836,9 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int) {
     g_autoupd = GetPrivateProfileIntW(L"snow", L"auto_update", 1, g_ini) != 0;
     g_nocap = GetPrivateProfileIntW(L"snow", L"hide_from_screenshots", 0, g_ini) != 0;
     g_theme = imin(imax((int)GetPrivateProfileIntW(L"snow", L"theme", 0, g_ini), 0), TH_N - 1);
+    g_rain = GetPrivateProfileIntW(L"snow", L"rain", 0, g_ini) != 0;
+    g_season = !g_rain || GetPrivateProfileIntW(L"snow", L"season", 1, g_ini) != 0;
+    g_pile = GetPrivateProfileIntW(L"snow", L"pile_on_taskbar", 1, g_ini) != 0;
 
     WNDCLASSW wc; memset(&wc, 0, sizeof wc);
     wc.hInstance = inst; wc.hCursor = LoadCursorW(nullptr, IDC_ARROW); wc.hIcon = LoadIconW(inst, MAKEINTRESOURCEW(1));
